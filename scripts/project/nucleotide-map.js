@@ -1,5 +1,5 @@
 // Each base shares its model owner with the attached backbone. DNA's T-G-C-A
-// strand is on the left of the drawing. RNA is drawn from the opposite end.
+// strand is on the left of the drawing. The RNA mesh is viewed from its A end.
 const DNA_OWNERS = [
     25, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 47,
     1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23
@@ -19,6 +19,45 @@ export class NucleotideMap {
         this.height = runtime.layout.height;
         this.controls = controls;
         this.controlMasks = new Map();
+        this.renderer = runtime.renderer;
+        this.ui = runtime.layout.getLayer("game");
+        this.drawCaption = ({renderer}) => this.drawHydrogenLabel(renderer);
+        this.ui.addEventListener("afterdraw", this.drawCaption);
+    }
+
+    // Draw a legible label under the last DNA pair at the same scale as the
+    // panel, including during the slide transition. RNA has no bond caption.
+    drawHydrogenLabel(renderer) {
+        if (this.units !== this.strands[0] || this.diagram.x <= -200) return;
+        if (!this.label) {
+            const canvas = new OffscreenCanvas(800, 200);
+            const ctx = canvas.getContext("2d");
+            ctx.scale(2,2);
+            ctx.fillStyle = "#222528";
+            ctx.textAlign = "center";
+            ctx.font = "bold 24px Calibri, Arial, sans-serif";
+            ctx.fillText("Hidrojen Bağları", 203, 44, 234);
+            ctx.font = "bold 32px Calibri, Arial, sans-serif";
+            ctx.fillText("DNA Nükleik Asit", 196, 78, 268);
+            ctx.fillRect(202, 7, 2, 14);
+            ctx.beginPath();
+            ctx.moveTo(203, 0);
+            ctx.lineTo(208, 9);
+            ctx.lineTo(198, 9);
+            ctx.fill();
+            this.label = renderer.createDynamicTexture(800, 200, {mipMap: false});
+            renderer.updateTexture(canvas, this.label, {});
+        }
+        renderer.setAlphaBlendMode();
+        renderer.setTextureFillMode();
+        renderer.setColorRgba(1, 1, 1, 1);
+        renderer.setTexture(this.label);
+        renderer.rect2(this.diagram.x - 200, 980, this.diagram.x + 200, 1080);
+    }
+
+    dispose() {
+        this.ui.removeEventListener("afterdraw", this.drawCaption);
+        if (this.label) this.renderer.deleteTexture(this.label);
     }
 
     mapUnits(type, owners) {
@@ -36,6 +75,7 @@ export class NucleotideMap {
 
     setMode(mode) {
         this.units = this.strands[mode];
+        this.diagram.isVisible = mode === 1;
         for (const strand of this.strands) {
             for (const unit of strand) {
                 unit.sprite.isVisible = strand === this.units;
@@ -133,14 +173,15 @@ export class NucleotideMap {
         }
     }
 
-    // Rasterise the same front-facing triangles and draw order as the scene.
-    // Per-pixel owner IDs distinguish a partly exposed residue from one hidden
-    // behind another part of the same folded or end-on strand.
+    // Mirror the GPU depth test, including surfaces which occlude a base
+    // without themselves lighting a row of the RNA diagram.
     paintOwners(model) {
         const {positions, indices} = model.mesh;
         const width = this.width, height = this.height;
         const pixels = this.pixels ??= new Uint8Array(width * height);
+        const depth = this.depth ??= new Float32Array(width * height);
         pixels.fill(0);
+        depth.fill(-Infinity);
         this.left = width; this.right = 0;
         this.top = height; this.bottom = 0;
         for (let i = 0; i < model.visibleCount; i += 3) {
@@ -153,8 +194,13 @@ export class NucleotideMap {
             const top = Math.max(0, Math.ceil(ay - 0.5));
             const bottom = Math.min(height, Math.ceil(cy - 0.5));
             if (top >= bottom || Math.max(ax,bx,cx) <= 0 || Math.min(ax,bx,cx) >= width) continue;
-            // A hydrogen bond can cover a base but owns no nucleotide.
-            const owner = Math.max(0, model.data.parts[model.partForVertex[indices[i]]].owner);
+            const part = model.data.parts[model.partForVertex[indices[i]]];
+            const owner = model.isRNA && part.kind !== "base" ? 0 : Math.max(0, part.owner);
+            const az = positions[a+2], bz = positions[b+2], cz = positions[c+2];
+            const det = (bx-ax)*(cy-ay) - (by-ay)*(cx-ax);
+            if (Math.abs(det) < 1e-9) continue;
+            const dzdx = ((bz-az)*(cy-ay) - (cz-az)*(by-ay)) / det;
+            const dzdy = ((bx-ax)*(cz-az) - (cx-ax)*(bz-az)) / det;
             const longSlope = (cx - ax) / (cy - ay);
             const upperSlope = by === ay ? 0 : (bx - ax) / (by - ay);
             const lowerSlope = cy === by ? 0 : (cx - bx) / (cy - by);
@@ -167,7 +213,12 @@ export class NucleotideMap {
                 const x2 = scan < by ? ax + (scan - ay) * upperSlope : bx + (scan - by) * lowerSlope;
                 const left = Math.max(0, Math.ceil(Math.min(x1,x2) - 0.5));
                 const right = Math.min(width, Math.ceil(Math.max(x1,x2) - 0.5));
-                if (right > left) pixels.fill(owner, y * width + left, y * width + right);
+                let z = az + dzdx*(left + 0.5 - ax) + dzdy*(scan - ay);
+                for (let j = y*width+left, end = y*width+right; j < end; j++, z += dzdx) {
+                    if (z <= depth[j]) continue;
+                    depth[j] = z;
+                    pixels[j] = owner;
+                }
             }
         }
     }

@@ -28,10 +28,10 @@ class Viewer {
         this.map.setMode(mode);
         this.model = null;
         this.pointers.clear();
-        this.view = {yaw: -0.79549, pitch: 0.34275, x: 955.51, y: 593.42, zoom: 1};
+        this.view = {yaw: -0.79549, pitch: 0.34275, x: 960, y: 540, zoom: 1};
         this.assets[mode].then(data => {
             if (this.disposed || this.mode !== mode) return;
-            const model = this.models[mode] ??= new Molecule(data, this.runtime.renderer);
+            const model = this.models[mode] ??= new Molecule(data, this.runtime.renderer, mode === 1);
             model.selected = null;
             model.setPose(this.runtime.globalVars.Fold);
             this.model = model;
@@ -78,7 +78,7 @@ class Viewer {
         if (other) {
             const oldSpan = Math.hypot(pointer.x-other.x,pointer.y-other.y);
             const newSpan = Math.hypot(x-other.x,y-other.y);
-            if (oldSpan>1 && newSpan>1) this.zoom(newSpan/oldSpan,(x+other.x)/2,(y+other.y)/2);
+            if (oldSpan>1 && newSpan>1) this.zoom(newSpan/oldSpan);
         } else {
             if (!pointer.dragged && Math.hypot(x-pointer.startX,y-pointer.startY)<5) return;
             pointer.dragged = true;
@@ -102,18 +102,12 @@ class Viewer {
         this.runtime.callFunction("ShowCard",card);
         this.redraw();
     }
-    zoom(factor,x,y) {
-        const view=this.view, previous=view.zoom;
-        view.zoom=clamp(previous*factor,0.56,3.6);
-        if (previous===view.zoom) return;
-        const ratio=view.zoom/previous;
-        // Zoom around the pointer to let students inspect either end of the chain.
-        const span=122.54*6.1*view.zoom;
-        view.x=clamp(x+(view.x-x)*ratio,720,1180);
-        // At minimum magnification both tips must fit above the fold controls.
-        const centerY = 455 + 85*clamp((view.zoom-0.56)/0.28,0,1);
-        const panRange = Math.max(0,span-500);
-        view.y=clamp(y+(view.y-y)*ratio,centerY-panRange,centerY+panRange);
+    zoom(factor) {
+        // Both pinch and wheel scale the strand about the middle of the stage.
+        // At the minimum zoom both tips fit above the fold controls.
+        const scale = clamp(this.view.zoom * factor, 0.45, 3.6);
+        if (scale === this.view.zoom) return;
+        this.view.zoom = scale;
         this.redraw();
     }
     wheel(event) {
@@ -121,11 +115,12 @@ class Viewer {
         const [x,y]=this.point(event);
         if (this.overUI(x,y)) return;
         const units=event.deltaMode===1 ? 16 : event.deltaMode===2 ? 360 : 1;
-        this.zoom(Math.exp(clamp(-event.deltaY*units*0.0016,-0.65,0.65)),x,y);
+        this.zoom(Math.exp(clamp(-event.deltaY*units*0.0016,-0.65,0.65)));
     }
     dispose() {
         this.disposed = true;
         this.layer.removeEventListener("afterdraw",this.draw);
+        this.map.dispose();
         for (const model of this.models) model?.dispose();
         this.pointers.clear();
     }

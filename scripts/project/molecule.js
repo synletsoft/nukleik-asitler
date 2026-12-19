@@ -28,7 +28,8 @@ export function readModel(buffer) {
 }
 
 export class Molecule {
-    constructor(data, renderer) {
+    constructor(data, renderer, isRNA) {
+        this.isRNA = isRNA;
         this.data = data;
         const count = data.vertices;
         this.mesh = renderer.createMeshData(count, data.indexCount, {debugLabel: "Molekül"});
@@ -60,6 +61,16 @@ export class Molecule {
         const b = Math.min(frames - 1, first + 1) * this.local.length;
         for (let i = 0; i < this.local.length; i++)
             this.local[i] = unit * (poses[a+i] + (poses[b+i] - poses[a+i]) * weight);
+
+        // The RNA mesh starts at U from the top, while its matching diagram
+        // starts at A. Rotate the strand end-for-end around its centre.
+        // Rotating both axes preserves face winding and the helix handedness.
+        if (this.isRNA) {
+            for (let i = 0; i < this.local.length; i += 3) {
+                this.local[i+1] = 11 - this.local[i+1];
+                this.local[i+2] = -this.local[i+2];
+            }
+        }
 
         // Recalculate area-weighted normals from the deformed surface, including
         // the twist along each blue segment. Camera motion reuses these normals.
@@ -102,7 +113,10 @@ export class Molecule {
                 const perspective = CAMERA_DISTANCE / (CAMERA_DISTANCE - z);
                 vertex[j]   = x + scale*perspective*(cy*px + sy*pz);
                 vertex[j+1] = y - scale*perspective*(cx*py - sx*yawZ);
-                vertex[j+2] = 0;
+                // Store a scaled reciprocal camera distance. With the layer
+                // projected orthographically this interpolates linearly across
+                // a face. Hidden ends of bonds now fail the GPU depth test.
+                vertex[j+2] = 500 + 1200 * (perspective - 1);
                 this.depth[i] = z;
                 if (z < farthest) farthest = z;
                 if (z > nearest) nearest = z;
@@ -116,8 +130,8 @@ export class Molecule {
                 color[k+3] = 1;
             }
         }
-        // Layer drawing is back-to-front. Bucket sorting is linear in the
-        // number of faces and writes a single indexed draw for the whole strand.
+        // Keep a back-to-front order as a fallback. The depth buffer resolves
+        // intersecting triangles independently at every pixel.
         const faces=this.data.faces, order=this.mesh.indices, offsets=this.offsets;
         const depthScale=(DEPTH_BINS-1)/(3*(nearest-farthest || 1));
         offsets.fill(0);
